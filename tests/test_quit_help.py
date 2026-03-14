@@ -39,11 +39,5 @@ def test_help_word_invokes_callback(monkeypatch):
     assert called["v"] is True
     assert res == "a"
 
-def test_userquit_repr_and_formatreturn_default():
-    # __repr__ branch
+def test_userquit_repr():
     assert repr(UserQuit()) == "<UserQuit>"
-
-    # _format_return default branch (unknown return_format -> returns key)
-    r = Receptus()
-    opts = {"a": "Alpha"}
-    assert r._format_return("a", opts, "does-not-exist") == "a"

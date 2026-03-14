@@ -1,6 +1,6 @@
 # tests/test_ansi_and_formatting.py
 from io import StringIO
-import os, sys
+import os
 from receptus import Receptus
 
 def _mk(with_buf=True):
@@ -9,8 +9,9 @@ def _mk(with_buf=True):
     return r, buf
 
 def test_supports_ansi_true_with_tty_and_env(monkeypatch):
-    r = Receptus(output=StringIO())
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    buf = StringIO()
+    buf.isatty = lambda: True
+    r = Receptus(output=buf)
     monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setenv("WT_SESSION", "1")
     assert r.supports_ansi() is True
@@ -42,9 +43,9 @@ def test_sanitize_ascii_strip():
     r = Receptus(force_ascii=True, force_no_color=True, output=StringIO())
     assert r.sanitize_input("café") == "cafe"
 
-def test_supports_ansi_false_when_not_tty(monkeypatch):
-    r = Receptus(force_no_color=False, output=StringIO())
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
+def test_supports_ansi_false_when_not_tty():
+    buf = StringIO()  # StringIO has no isatty, so supports_ansi returns False
+    r = Receptus(force_no_color=False, output=buf)
     assert r.supports_ansi() is False
 
 def test_color_wrap_respects_force_no_color():
@@ -62,17 +63,11 @@ def test_out_prints_and_clears_line():
     s = buf.getvalue()
     assert "hello" in s and "\x1b[K" in s
 
-def test_format_return_variants():
-    r, _ = _mk()
-    opts = {"a":"Alpha","b":"Beta"}
-    assert r._format_return("a", opts, "key") == "a"
-    assert r._format_return("a", opts, "value") == "Alpha"
-    assert r._format_return("a", opts, "tuple") == ("a","Alpha")
 
 def test_supports_ansi_posix_tty(monkeypatch):
-    r = Receptus(output=StringIO())
-    # TTY + non-Windows => True
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    buf = StringIO()
+    buf.isatty = lambda: True
+    r = Receptus(output=buf)
     monkeypatch.setattr(os, "name", "posix")
     assert r.supports_ansi() is True
 
