@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "receptus"
-version = "0.1.4"
+version = "0.1.5"
 authors = [
   { name="James Husted", email="james@husted.dev" },
 ]
 description = "A flexible, interactive command-line prompt toolkit for Python."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.7"
+requires-python = ">=3.9"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
@@ -21,7 +21,6 @@ classifiers = [
     "Topic :: Terminals",
 ]
 dependencies = [
-    "colorama",
     'inputimeout; sys_platform == "win32"', # For timed input on Windows
 ]
 

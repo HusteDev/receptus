@@ -1,5 +1,5 @@
 import random
-from receptus import Receptus
+from receptus import Receptus, UserQuit
 
 # Demo usage: demonstrates all main features of PromptToolkit.
 def demo():
@@ -144,6 +144,93 @@ def demo():
         print("User exited.")
         return
     print("Result:", timeout_result)
+
+    # =========================================================================
+    # === Quit Handling: Sentinel Pattern vs Exception Pattern ===
+    # =========================================================================
+    #
+    # Receptus supports two ways to detect when a user quits:
+    #
+    #   1. Sentinel pattern (default) — get_input() returns Receptus.USER_QUIT.
+    #      You check the return value with `isinstance(result, UserQuit)` or
+    #      `result is toolkit.USER_QUIT`. This is backward-compatible and
+    #      works well for simple scripts.
+    #
+    #   2. Exception pattern — pass `raise_on_quit=True` and get_input() raises
+    #      a UserQuit exception instead of returning it. This is idiomatic
+    #      Python and integrates naturally with try/except control flow,
+    #      especially when you have multiple prompts in sequence.
+    #
+    # UserQuit is both an Exception subclass AND usable as a sentinel, so
+    # both patterns work with the same class.
+    # =========================================================================
+
+    # --- Pattern 1: Sentinel (default, raise_on_quit=False) ---
+    #
+    # This is the classic approach. Each call to get_input() returns a value
+    # that you must check before using. If the user typed the quit word
+    # (default: "quit"), the return value is the USER_QUIT sentinel.
+    #
+    # Pros: No exception overhead, explicit control at each prompt.
+    # Cons: Repetitive `if` checks after every get_input() call.
+
+    print("\n=== Quit Handling: Sentinel Pattern (default) ===")
+
+    # get_input() returns normally — either a valid selection or USER_QUIT.
+    result = toolkit.get_input(
+        prompt="Pick a shape (or type 'quit' to exit):",
+        options={"s": "Square", "c": "Circle", "t": "Triangle"},
+    )
+
+    # You must check the return value after each call.
+    if isinstance(result, UserQuit):
+        # The user typed "quit". Handle it however you like.
+        print("User chose to quit via sentinel pattern.")
+        return
+    print("You picked:", result)
+
+    # --- Pattern 2: Exception (raise_on_quit=True) ---
+    #
+    # With raise_on_quit=True, get_input() raises UserQuit instead of
+    # returning it. This lets you wrap multiple prompts in a single
+    # try/except block — if the user quits at *any* prompt, control
+    # jumps straight to the except handler.
+    #
+    # Pros: Cleaner code when chaining multiple prompts, idiomatic Python.
+    # Cons: Requires try/except wrapping.
+
+    print("\n=== Quit Handling: Exception Pattern (raise_on_quit=True) ===")
+
+    try:
+        # If the user types "quit" at any of these prompts, a UserQuit
+        # exception is raised immediately — no need to check return values.
+        name = toolkit.get_input(
+            prompt="Enter your name:",
+            allow_free_text=True,
+            raise_on_quit=True,  # <-- enables exception-based quit
+        )
+        print("Hello,", name)
+
+        food = toolkit.get_input(
+            prompt="Pick a food:",
+            options={"p": "Pizza", "t": "Tacos", "s": "Sushi"},
+            raise_on_quit=True,  # <-- same here
+        )
+        print("Great choice:", food)
+
+        drink = toolkit.get_input(
+            prompt="Pick a drink:",
+            options={"w": "Water", "c": "Coffee", "j": "Juice"},
+            raise_on_quit=True,  # <-- and here
+        )
+        print("You ordered:", food, "with", drink)
+
+    except UserQuit:
+        # One handler catches a quit from any of the three prompts above.
+        # No need for repetitive `if result is USER_QUIT` after each call.
+        print("User quit during the order flow.")
+        return
+
 
 if __name__ == "__main__":
     demo()

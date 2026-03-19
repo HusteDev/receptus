@@ -116,15 +116,25 @@ def test_multi_above_maxchoices_blocked():
     assert res is None
     assert "Select between 1 and 1 options." in buf_r.line_output.getvalue()
 
-def test_multi_maxchoices_zero_is_unbounded_truthiness_check():
-    # max_choices=0 is falsy; branch `(max_choices and ...)` should not trigger
+def test_multi_maxchoices_none_is_unbounded():
+    # max_choices=None means no upper bound
     r, buf = _mk()
     processed = {"alpha": "alpha", "beta": "beta"}
     hot = {"a": "alpha", "b": "beta"}
     enabled = {"alpha": True, "beta": True}
     res = r._handle_multi_select("a,b", processed, hot, enabled, r.default_formatter,
-                                 min_choices=1, max_choices=0, format_return=lambda x: x)
+                                 min_choices=1, max_choices=None, format_return=lambda x: x)
     assert res == ["alpha", "beta"]
+
+def test_multi_maxchoices_zero_rejects_all():
+    # max_choices=0 means no choices allowed
+    r, buf = _mk()
+    processed = {"alpha": "alpha", "beta": "beta"}
+    hot = {"a": "alpha", "b": "beta"}
+    enabled = {"alpha": True, "beta": True}
+    res = r._handle_multi_select("a,b", processed, hot, enabled, r.default_formatter,
+                                 min_choices=0, max_choices=0, format_return=lambda x: x)
+    assert res is None
 
 def _dicts():
     processed = {"alpha": "alpha", "beta": "beta"}
@@ -210,12 +220,12 @@ def test_above_max_choices_blocked():
     assert res is None
     assert "Select between 1 and 1 options." in r.line_output.getvalue()
 
-def test_max_choices_zero_is_unbounded():
+def test_max_choices_none_is_unbounded():
     r, buf = _mk()
     processed, hot = _dicts()
     enabled = {"alpha": True, "beta": True}
     res = r._handle_multi_select("a,b", processed, hot, enabled, r.default_formatter,
-                                 min_choices=1, max_choices=0, format_return=lambda x: x)
+                                 min_choices=1, max_choices=None, format_return=lambda x: x)
     assert res == ["alpha", "beta"]
 
 def test_order_and_duplicates_preserved_case_insensitive():

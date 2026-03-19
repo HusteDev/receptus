@@ -22,6 +22,7 @@
 import sys
 import os
 import unicodedata
+import difflib
 from typing import Callable, Optional, Any, Dict, List, Union, Sequence, Tuple
 
 # Optionally enable colored output via colorama, if available.
@@ -38,13 +39,25 @@ OptionsType = Union[
     Callable[[], Union[Dict[Any, str], Sequence[tuple]]]
 ]
 
+# ANSI color codes for terminal output.
+_ANSI_CYAN = "96"
+_ANSI_GREEN = "92"
+_ANSI_GREY = "90"
+_ANSI_RED = "91"
+_ANSI_YELLOW = "93"
+
+
 class ReceptusTimeout(Exception):
     """Raised when user input times out."""
     pass
 
-class UserQuit:
+class UserQuit(Exception):
+    """Raised (or returned as sentinel) when the user chooses to quit."""
     def __repr__(self):
         return "<UserQuit>"
+
+# Internal control flow signal — not part of the public API.
+_RETRY = object()
 
 class Receptus:
     # Sentinel value for quitting, to be returned if user chooses to exit.
@@ -64,6 +77,11 @@ class Receptus:
         """
         Initialize the Receptus with formatting and output controls.
         """
+        if not isinstance(line_sep, str):
+            raise TypeError(f"line_sep must be a string, got {type(line_sep).__name__}")
+        if not isinstance(line_end, str):
+            raise TypeError(f"line_end must be a string, got {type(line_end).__name__}")
+
         self.force_ascii = force_ascii if force_ascii is not None else (os.environ.get("FORCE_ASCII") or "--ascii" in sys.argv)
         self.force_no_color = force_no_color if force_no_color is not None else (os.environ.get("NO_COLOR") or "--no-color" in sys.argv)
         self.line_output = output or sys.stdout
@@ -78,7 +96,7 @@ class Receptus:
         """
         Returns True if the terminal supports ANSI color codes.
         """
-        if not sys.stdout.isatty():
+        if not hasattr(self.line_output, 'isatty') or not self.line_output.isatty():
             return False
         if os.name != "nt":
             return True
@@ -124,11 +142,11 @@ class Receptus:
         Default formatting for different UI elements (prompt, option, error, etc).
         """
         styles = {
-            "prompt":   "96",   # cyan
-            "option":   "92",   # green
-            "disabled_option": "90", # grey
-            "error":    "91",   # red
-            "selected": "93",   # yellow
+            "prompt":   _ANSI_CYAN,
+            "option":   _ANSI_GREEN,
+            "disabled_option": _ANSI_GREY,
+            "error":    _ANSI_RED,
+            "selected": _ANSI_YELLOW,
             "default":  None,
         }
         code = styles.get(style_type)
@@ -141,12 +159,15 @@ class Receptus:
         Wait for input with a timeout, using inputimeout (Windows) or signal (UNIX).
         Raises ReceptusTimeout on timeout.
         """
-        import platform
-        if platform.system() != "Windows":
+        if os.name != "nt":
             import signal
-            def handler(signum, frame):
-                raise ReceptusTimeout
-            signal.signal(signal.SIGALRM, handler)
+            try:
+                def handler(signum, frame):
+                    raise ReceptusTimeout
+                old_handler = signal.signal(signal.SIGALRM, handler)
+            except ValueError:
+                # Not on main thread; fall back to blocking input
+                return input(prompt)
             signal.alarm(timeout)
             try:
                 result = input(prompt)
@@ -155,6 +176,8 @@ class Receptus:
             except ReceptusTimeout:
                 signal.alarm(0)
                 raise
+            finally:
+                signal.signal(signal.SIGALRM, old_handler)
         else:
             try:
                 from inputimeout import inputimeout, TimeoutOccurred
@@ -176,16 +199,6 @@ class Receptus:
             if conf.strip().lower() in ("n", "no", ""):
                 return False
             self.out("Please enter Y or N.")
-
-    def _format_return(self, key: Any, current_options: Dict, return_format: str) -> Any:
-        """Format return value according to requested return_format."""
-        if return_format == "key":
-            return key
-        if return_format == "value":
-            return current_options[key]
-        if return_format == "tuple":
-            return (key, current_options[key])
-        return key
 
     def _display_prompt(
         self,
@@ -225,7 +238,8 @@ class Receptus:
             self.out(f' Current Value:   {current_value}')
             self.out(f'>>  Press [Enter] to use this value.')
         elif default is not None:
-            self.out(f'>>  Press [Enter] to use default: {current_options.get(default, default)}')
+            display = current_options[default] if default in current_options else default
+            self.out(f'>>  Press [Enter] to use default: {display}')
 
     def _read_input_with_timeout(self, prompt: str, timeout_seconds: Optional[int], mask_input: bool) -> Optional[str]:
         """Reads input, handling masking and timeouts."""
@@ -237,6 +251,7 @@ class Receptus:
                     return self._timed_input(prompt, timeout_seconds)
                 return getpass(prompt)
             except Exception:
+                # getpass can fail in many platform-specific ways (no tty, broken pipe, etc.)
                 return input(prompt)
 
         if timeout_seconds is not None:
@@ -244,7 +259,6 @@ class Receptus:
                 return self._timed_input(prompt, timeout_seconds)
             except ReceptusTimeout:
                 self.out("## Input timed out ##")
-                # self.on_event("timeout", {"prompt": prompt})  # Optional
                 return None
 
         return input(prompt)
@@ -264,7 +278,7 @@ class Receptus:
         if confirm_message:
             try:
                 msg = confirm_message.format(value=value, values=value if isinstance(value, list) else [value], input=value)
-            except Exception:
+            except (KeyError, IndexError, ValueError):
                 msg = str(confirm_message)
             self.out(msg)
         else:
@@ -272,49 +286,83 @@ class Receptus:
 
         return self._get_confirmation(confirm_prompt)
 
-    def _handle_quit_and_help(self, usr_input_lower, quit_word, help_word, help_callback, confirm, confirm_prompt):
-        if usr_input_lower == quit_word.lower() if quit_word else False:
+    def _handle_quit_and_help(
+        self,
+        usr_input_lower: str,
+        quit_word: Optional[str],
+        help_word: Optional[str],
+        help_callback: Optional[Callable[[], None]],
+        confirm: bool,
+        confirm_prompt: str,
+    ) -> Any:
+        """Check if input matches quit/help words and handle accordingly."""
+        if (usr_input_lower == quit_word.lower()) if quit_word else False:
             if confirm and not self._get_confirmation(confirm_prompt):
                 self.out("Selection not confirmed. Please try again.\n")
-                return "retry"
+                return _RETRY
             return self.USER_QUIT
 
-        if usr_input_lower == help_word.lower() if help_word else False:
+        if (usr_input_lower == help_word.lower()) if help_word else False:
             if help_callback:
-                help_callback()
-            return "retry"
+                try:
+                    help_callback()
+                except Exception:
+                    pass
+            return _RETRY
 
         return None
 
-    def _handle_multi_select(self, usr_input, processed_keys, hotkeys, option_enabled, formatter, min_choices, max_choices, format_return):
+    def _handle_multi_select(
+        self,
+        usr_input: str,
+        processed_keys: Dict[str, Any],
+        hotkeys: Dict[str, Any],
+        option_enabled: Dict[Any, bool],
+        formatter: Callable,
+        min_choices: int,
+        max_choices: Optional[int],
+        format_return: Callable[[Any], Any],
+    ) -> Optional[List[Any]]:
+        """Parse comma-separated input and resolve to a list of selected keys."""
         parts = [part.strip() for part in usr_input.split(",")]
         chosen, bad = [], []
 
         for part in parts:
-            key_candidate = processed_keys.get(part.lower()) or hotkeys.get(part.lower())
-            enabled = option_enabled.get(key_candidate, True)
-            if not enabled:
-                bad.append(part)
-                continue
-            if part.lower() in processed_keys:
-                chosen.append(processed_keys[part.lower()])
-            elif part.lower() in hotkeys:
-                chosen.append(hotkeys[part.lower()])
+            part_lower = part.lower()
+            if part_lower in processed_keys:
+                key = processed_keys[part_lower]
+            elif part_lower in hotkeys:
+                key = hotkeys[part_lower]
             else:
                 bad.append(part)
+                continue
+            if not option_enabled.get(key, True):
+                bad.append(part)
+                continue
+            chosen.append(key)
 
         if bad:
             self.out(f'## Invalid option(s): {", ".join(bad)} ##')
             return None
-        if len(chosen) < min_choices or (max_choices and len(chosen) > max_choices):
+        if len(chosen) < min_choices or (max_choices is not None and len(chosen) > max_choices):
             self.out(f'## Select between {min_choices} and {max_choices or "∞"} options. ##')
             return None
 
         return [format_return(c) for c in chosen]
 
-    def _handle_single_select(self, usr_input, processed_keys, hotkeys, option_enabled, formatter, fuzzy_match, fuzzy_cutoff, current_options, format_return):
-        import difflib
-
+    def _handle_single_select(
+        self,
+        usr_input: str,
+        processed_keys: Dict[str, Any],
+        hotkeys: Dict[str, Any],
+        option_enabled: Dict[Any, bool],
+        formatter: Callable,
+        fuzzy_match: bool,
+        fuzzy_cutoff: float,
+        current_options: Dict[Any, str],
+        format_return: Callable[[Any], Any],
+    ) -> Optional[Any]:
+        """Resolve a single input string to a selected key, with optional fuzzy matching."""
         usr_input_lower = usr_input.lower()
         key = None
 
@@ -336,12 +384,18 @@ class Receptus:
 
         return None
 
-    def _handle_free_text_input(self, usr_input, transformer, validator):
+    def _handle_free_text_input(
+        self,
+        usr_input: str,
+        transformer: Optional[Callable[[str], Any]],
+        validator: Optional[Callable[[Any], Tuple[bool, str]]],
+    ) -> Optional[Any]:
+        """Apply transformer and validator to free-text input."""
         value = usr_input
         if transformer:
             try:
                 value = transformer(value)
-            except Exception as e:
+            except (ValueError, TypeError) as e:
                 self.out(f'## Input transformation failed: {e} ##')
                 return None
         if validator:
@@ -386,6 +440,7 @@ class Receptus:
             confirm: bool = False,
             confirm_prompt: Optional[str] = "Are you sure? [y/N]: ",
             confirm_message: Optional[str] = None,
+            raise_on_quit: bool = False,
         ) -> Union[Any, List[Any], None, UserQuit]:
         """
         Prompt the user for input with many options and features.
@@ -402,18 +457,23 @@ class Receptus:
         - History and fuzzy search
         """
 
+        _valid_return_formats = ("key", "value", "tuple")
+        if return_format not in _valid_return_formats:
+            raise ValueError(f"return_format must be one of {_valid_return_formats}, got {return_format!r}")
+
         # Dynamic options: allow options to be callable to re-evaluate every time.
         if callable(options):
             def get_current_options():
-                opts = options()
-                return dict(opts) if not isinstance(opts, dict) else opts
+                try:
+                    opts = options()
+                    return dict(opts) if not isinstance(opts, dict) else opts
+                except Exception as e:
+                    self.out(f"## Error loading options: {e} ##")
+                    return {}
         else:
             _static_opts = dict(options) if options else {}
             def get_current_options():
                 return _static_opts
-
-        if fuzzy_match:
-            import difflib    # For close match suggestions
 
         # Optionally enable tab-completion for choices.
         readline = None
@@ -428,9 +488,9 @@ class Receptus:
             if return_format == "key":
                 return key
             if return_format == "value":
-                return current_options[key]
+                return current_options.get(key, key)
             if return_format == "tuple":
-                return (key, current_options[key])
+                return (key, current_options.get(key, key))
             return key
 
         attempts_remaining = attempts
@@ -444,22 +504,33 @@ class Receptus:
             try:
                 if os.path.exists(history_file):
                     readline.read_history_file(history_file)
-            except Exception as e:
-                print(f"Warning: Could not load history file: {e}")
+            except OSError as e:
+                self.out(f"Warning: Could not load history file: {e}")
 
         try:
             # Loop until valid input or attempts exhausted.
             while infinite_attempts or attempts_remaining > 0:
                 current_options = get_current_options()
                 # Evaluate which options are currently enabled.
-                option_enabled = {key: is_enabled(key, value) if is_enabled else True for key, value in current_options.items()}
+                option_enabled = {
+                    key: (key not in disabled_keys) and (is_enabled(key, value) if is_enabled else True)
+                    for key, value in current_options.items()
+                }
 
                 # Map of input keys and hotkeys (1-char options)
                 processed_keys = {str(k).lower(): k for k in current_options}
-                hotkeys = {str(k)[0].lower(): k for k in current_options if isinstance(k, str) and len(str(k)) == 1}
-                option_choices = list(processed_keys.keys())
+                first_chars = {}
+                for k in current_options:
+                    if isinstance(k, str) and len(k) == 1:
+                        ch = k[0].lower()
+                        if ch in first_chars:
+                            first_chars[ch] = None
+                        else:
+                            first_chars[ch] = k
+                hotkeys = {ch: k for ch, k in first_chars.items() if k is not None}
 
                 if auto_complete and readline:
+                    option_choices = list(processed_keys.keys())
                     def completer(text, state):
                         matches = [c for c in option_choices if c.startswith(text.lower())]
                         return matches[state] if state < len(matches) else None
@@ -488,44 +559,39 @@ class Receptus:
                 else:
                     usr_input_cleaned = usr_input_raw.strip()
                     usr_input_lower = usr_input_cleaned.lower()
-                    self.on_event("input_received", {
-                        "raw": usr_input_raw,
-                        "cleaned": usr_input_cleaned,
-                        "prompt": prompt
-                    })
+                    try:
+                        self.on_event("input_received", {
+                            "raw": usr_input_raw,
+                            "cleaned": usr_input_cleaned,
+                            "prompt": prompt
+                        })
+                    except Exception:
+                        pass
 
-                # Handle quit/help commands.
-                # if usr_input_lower == quit_word.lower() if quit_word else False:
-                #     if confirm:
-                #         if not self._get_confirmation(confirm_prompt):
-                #             self.out("Selection not confirmed. Please try again.\n")
-                #             if not infinite_attempts:
-                #                 attempts_remaining -= 1
-                #             continue                        
-                #     return self.USER_QUIT
-                # if usr_input_lower == help_word.lower() if help_word else False:
-                #     if help_callback:
-                #         help_callback()
-                #     continue
                 quit_help_result = self._handle_quit_and_help(
                     usr_input_lower, quit_word, help_word, help_callback, confirm, confirm_prompt
                 )
-                if quit_help_result == "retry":
+                if quit_help_result is _RETRY:
                     if not infinite_attempts:
                         attempts_remaining -= 1
                     continue
                 if quit_help_result is not None:
+                    if raise_on_quit:
+                        raise quit_help_result
                     return quit_help_result
 
 
                 # Max input length enforcement
                 if max_input_len and len(usr_input_cleaned) > max_input_len:
                     self.out(f'## Input too long. Max input size: {max_input_len} characters. ##')
-                    self.on_event("input_invalid", {
-                        "input": usr_input_cleaned,
-                        "reason": "Input too long",
-                        "max_len": max_input_len,
-                    })
+                    try:
+                        self.on_event("input_invalid", {
+                            "input": usr_input_cleaned,
+                            "reason": "Input too long",
+                            "max_len": max_input_len,
+                        })
+                    except Exception:
+                        pass
                     if not infinite_attempts:
                         attempts_remaining -= 1
                     continue
@@ -551,40 +617,6 @@ class Receptus:
                         attempts_remaining -= 1
                     continue
 
-                # Multi-select logic: handle comma-separated choices, check if all are enabled.
-                # if allow_multi and processed_keys:
-                #     parts = [part.strip() for part in usr_input_cleaned.split(",")]
-                #     chosen = []
-                #     bad = []
-                #     for part in parts:
-                #         key_candidate = processed_keys.get(part.lower()) or hotkeys.get(part.lower())
-                #         enabled = option_enabled.get(key_candidate, True)
-                #         if not enabled:
-                #             bad.append(part)
-                #             continue
-                #         if part.lower() in processed_keys:
-                #             chosen.append(processed_keys[part.lower()])
-                #         elif part.lower() in hotkeys:
-                #             chosen.append(hotkeys[part.lower()])
-                #         else:
-                #             bad.append(part)
-                #     if bad:
-                #         self.out(f'## Invalid option(s): {", ".join(bad)} ##')
-                #         if not infinite_attempts:
-                #             attempts_remaining -= 1
-                #         continue
-                #     if len(chosen) < min_choices or (max_choices and len(chosen) > max_choices):
-                #         self.out(f'## Select between {min_choices} and {max_choices or "∞"} options. ##')
-                #         if not infinite_attempts:
-                #             attempts_remaining -= 1
-                #         continue
-                    
-                #     result = [format_return(c) for c in chosen]
-                #     if self._confirm_value(result, confirm, confirm_prompt, confirm_message):
-                #         return result
-                #     if not infinite_attempts:
-                #         attempts_remaining -= 1
-                #     continue
                 if allow_multi and processed_keys:
                     result = self._handle_multi_select(
                         usr_input_cleaned, processed_keys, hotkeys, option_enabled, formatter,
@@ -596,34 +628,6 @@ class Receptus:
                         attempts_remaining -= 1
                     continue
 
-                # Single-select: resolve to key or hotkey, then check if enabled.
-                # key = None
-                # if processed_keys and usr_input_lower in processed_keys:
-                #     key = processed_keys[usr_input_lower]
-                # elif hotkeys and usr_input_lower in hotkeys:
-                #     key = hotkeys[usr_input_lower]
-                # else:
-                #     if fuzzy_match and processed_keys:
-                #         matches = difflib.get_close_matches(usr_input_lower, processed_keys, n=3, cutoff=fuzzy_cutoff)
-                #         if matches:
-                #             self.out(f'Did you mean: {", ".join(matches)}?')
-                #             if not infinite_attempts:
-                #                 attempts_remaining -= 1
-                #             continue
-
-                # if key is not None:
-                #     enabled = option_enabled.get(key, True)
-                #     if not enabled:
-                #         self.out(formatter(f"## Option '{usr_input_cleaned}' is disabled. ##", "error"))
-                #         if not infinite_attempts:
-                #             attempts_remaining -= 1
-                #         continue
-                #     result = format_return(key)
-                #     if self._confirm_value(result, confirm, confirm_prompt, confirm_message):
-                #         return result
-                #     if not infinite_attempts:
-                #         attempts_remaining -= 1
-                #     continue
                 result = self._handle_single_select(
                     usr_input_cleaned, processed_keys, hotkeys, option_enabled, formatter,
                     fuzzy_match, fuzzy_cutoff, current_options, format_return
@@ -635,30 +639,6 @@ class Receptus:
                         attempts_remaining -= 1
                     continue
 
-
-                # Free text fallback: optional transformer and validator.
-                # if allow_free_text:
-                #     value = usr_input_cleaned
-                #     if transformer:
-                #         try:
-                #             value = transformer(value)
-                #         except Exception as e:
-                #             self.out(f'## Input transformation failed: {e} ##')
-                #             if not infinite_attempts:
-                #                 attempts_remaining -= 1
-                #             continue
-                #     if validator:
-                #         valid, msg = validator(value)
-                #         if not valid:
-                #             self.out(f'## {msg or "Invalid input"} ##')
-                #             if not infinite_attempts:
-                #                 attempts_remaining -= 1
-                #             continue
-                #     if self._confirm_value(value, confirm, confirm_prompt, confirm_message):
-                #         return value
-                #     if not infinite_attempts:
-                #         attempts_remaining -= 1
-                #     continue
                 if allow_free_text:
                     result = self._handle_free_text_input(usr_input_cleaned, transformer, validator)
                     if result is not None and self._confirm_value(result, confirm, confirm_prompt, confirm_message):
@@ -667,13 +647,15 @@ class Receptus:
                         attempts_remaining -= 1
                     continue
                 
-
                 self.out(f'## "{usr_input_cleaned}" is not a valid option. ##\n')
-                self.on_event("input_invalid", {
-                    "input": usr_input_cleaned,
-                    "reason": "Unknown option",
-                    "valid_keys": list(current_options.keys())
-                })
+                try:
+                    self.on_event("input_invalid", {
+                        "input": usr_input_cleaned,
+                        "reason": "Unknown option",
+                        "valid_keys": list(current_options.keys())
+                    })
+                except Exception:
+                    pass
                 if not infinite_attempts:
                     attempts_remaining -= 1
 
@@ -690,5 +672,5 @@ class Receptus:
             if history_file and readline:
                 try:
                     readline.write_history_file(history_file)
-                except Exception as e:
-                    print(f"Warning: Could not save history file: {e}")
+                except OSError as e:
+                    self.out(f"Warning: Could not save history file: {e}")

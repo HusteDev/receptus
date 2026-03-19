@@ -9,7 +9,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install pip-audit
-      - run: pip-audit -r requirements.txt || true  # fail PRs later if you prefer
+      - run: pip install . && pip-audit
   bandit:
     runs-on: ubuntu-latest
     permissions: { security-events: write, actions: read, contents: read }

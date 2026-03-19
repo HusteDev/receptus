@@ -5,7 +5,7 @@ from receptus import Receptus, ReceptusTimeout
 
 def test_timed_input_posix(monkeypatch):
     r = Receptus(output=StringIO())
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr("os.name", "posix")
     # fake signal module with SIGALRM
     sig = types.SimpleNamespace(
         SIGALRM=14,
@@ -18,7 +18,7 @@ def test_timed_input_posix(monkeypatch):
 
 def test_timed_input_windows_with_inputimeout(monkeypatch):
     r = Receptus(output=StringIO())
-    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("os.name", "nt")
     # fake inputimeout module
     mod = types.SimpleNamespace()
     class TimeoutOccurred(Exception): pass
@@ -55,7 +55,7 @@ def test_read_input_timeout_path(monkeypatch):
 def test_timed_input_windows_without_inputimeout(monkeypatch):
     r = Receptus(output=StringIO())
     # Force Windows path in _timed_input
-    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("os.name", "nt")
 
     # Ensure it's not already cached
     monkeypatch.delitem(sys.modules, "inputimeout", raising=False)
@@ -78,7 +78,7 @@ def test_timed_input_windows_without_inputimeout(monkeypatch):
 
 def test_timed_input_posix_raises_and_clears_alarm(monkeypatch):
     r = Receptus(output=StringIO())
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr("os.name", "posix")
 
     # fake signal with SIGALRM and track alarm clearing
     cleared = {"ok": False}
@@ -97,7 +97,7 @@ def test_timed_input_posix_raises_and_clears_alarm(monkeypatch):
 
 def test_timed_input_windows_timeoutoccurred(monkeypatch):
     r = Receptus(output=StringIO())
-    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("os.name", "nt")
 
     class TimeoutOccurred(Exception): ...
     def fake_inputimeout(prompt, timeout=None, **kwargs):
@@ -111,7 +111,7 @@ def test_timed_input_windows_timeoutoccurred(monkeypatch):
 
 def test_timed_input_posix_calls_handler(monkeypatch):
     r = Receptus(output=StringIO())
-    monkeypatch.setattr("platform.system", lambda: "Linux")
+    monkeypatch.setattr("os.name", "posix")
 
     captured = {"handler": None}
 

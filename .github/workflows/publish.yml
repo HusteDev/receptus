@@ -16,7 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.x"
+          python-version: "3.12"
       - run: python -m pip install --upgrade pip build
       - run: python -m build
       - uses: actions/upload-artifact@v4
@@ -29,16 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-      - name: Publish to PyPI (Trusted Publishing)
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          print-hash: true
-          skip-existing: true
-          verify-metadata: true
+      - uses: actions/checkout@v4
       - name: Verify tag matches package version
         shell: python
         run: |
@@ -49,3 +40,13 @@ jobs:
           if tag != version:
               print(f"Tag {tag} != pyproject version {version}")
               sys.exit(1)
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          print-hash: true
+          skip-existing: true
+          verify-metadata: true

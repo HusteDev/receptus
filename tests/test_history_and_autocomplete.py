@@ -36,7 +36,7 @@ def test_history_read_then_write_exception(monkeypatch, tmp_path):
         set_completer=lambda _f: None,
         parse_and_bind=lambda _s: None,
         read_history_file=lambda p: calls.__setitem__("read", True),
-        write_history_file=lambda p: (_ for _ in ()).throw(RuntimeError("boom")),
+        write_history_file=lambda p: (_ for _ in ()).throw(OSError("boom")),
     )
     monkeypatch.setitem(sys.modules, "readline", rl)
 
