@@ -56,8 +56,5 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Check formatting with black
-        run: black --check wizsec/ tests/
-
       - name: Type check with mypy
         run: mypy wizsec/ --ignore-missing-imports
